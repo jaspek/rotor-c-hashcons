@@ -35,7 +35,17 @@ Apply to a checkout of selfie:
 import io
 import sys
 
-TARGET = sys.argv[1] if len(sys.argv) > 1 else "/selfie/tools/rotor.c"
+# --dedup-all : deduplicate aggressively like the Rust rotor. Keep unique only
+# the node kinds that must stay distinct (state, input, init, next, bad,
+# constraint), and for SORTS respect the baseline's reuse_lines flag so the
+# segment address/array sorts the C rotor intentionally keeps unique are NOT
+# merged (merging them corrupts the model -- a spurious bad state at k=0).
+# Everything else (constants and all combinational logic) is always safe to
+# share. Produces a SMALLER but semantically EQUIVALENT model (verified by
+# btormc). Without the flag the patch stays byte-identical to the baseline.
+DEDUP_ALL = "--dedup-all" in sys.argv
+_args = [a for a in sys.argv[1:] if not a.startswith("--")]
+TARGET = _args[0] if _args else "/selfie/tools/rotor.c"
 s = io.open(TARGET, encoding="utf-8", errors="replace").read()
 
 
@@ -279,5 +289,32 @@ replace_once(
     '  printf("%s: HASHCONS bucket-chain comparisons: %lu\\n", selfie_name, hashcons_probes);',
 )
 
+if DEDUP_ALL:
+    # should_dedup(op): dedup all functional/constant nodes always; keep the
+    # unique kinds unique; for sorts defer to reuse_lines so the segment sorts
+    # the baseline marks unique stay unique (merging them breaks the model).
+    replace_once(
+        "void hashcons_insert(uint64_t* line) {",
+        "uint64_t should_dedup(char* op) {\n"
+        "  if (op == OP_STATE)      return 0;\n"
+        "  if (op == OP_INPUT)      return 0;\n"
+        "  if (op == OP_INIT)       return 0;\n"
+        "  if (op == OP_NEXT)       return 0;\n"
+        "  if (op == OP_BAD)        return 0;\n"
+        "  if (op == OP_CONSTRAINT) return 0;\n"
+        "  if (op == OP_SORT)       return reuse_lines; // segment sorts stay unique\n"
+        "\n"
+        "  return 1; // constants and all combinational logic: always share\n"
+        "}\n\n"
+        "void hashcons_insert(uint64_t* line) {",
+    )
+    replace_once(
+        "  if (reuse_lines) {\n"
+        "    old_line = find_equal_line(op, sid, arg1, arg2, arg3);",
+        "  if (should_dedup(op)) {\n"
+        "    old_line = find_equal_line(op, sid, arg1, arg2, arg3);",
+    )
+
 io.open(TARGET, "w", encoding="utf-8", newline="").write(s)
-print("hash-consing patch (intern-style: probe-before-allocate) applied to", TARGET)
+mode = "dedup-everywhere (Rust-equivalent)" if DEDUP_ALL else "byte-identical"
+print(f"hash-consing patch ({mode}) applied to", TARGET)

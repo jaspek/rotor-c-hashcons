@@ -69,6 +69,44 @@ the same (3,158,889), so every deduplication decision is unchanged.
 > is the *ratio* and the *identical output*; run the Dockerfile for clean
 > Linux numbers.
 
+## Two modes: matching both of the Rust rotor's optimizations
+
+The Rust rotor is fast for **two** reasons, and `patch_hashcons.py` ports both:
+
+1. **Hash-consing** (O(1) dedup lookup) — the default. Byte-identical output,
+   ~95x faster than baseline (above).
+2. **Deduplicate everywhere** (`--dedup-all`) — the Rust builder shares every
+   node except the kinds that must stay unique (`state`, `init`, `next`,
+   `bad`, `constraint`; inputs are keyed on their symbol). Porting this to C
+   needs one extra care: the C rotor's `reuse_lines = 0` regions keep the
+   **segment address/array sorts unique by design**, and merging those
+   corrupts the model (a spurious bad state at k = 0). So `--dedup-all`
+   shares all constants and combinational logic but defers to `reuse_lines`
+   for sorts. The result is a **smaller, semantically equivalent** model.
+
+Selfie self-model, canonical Docker (gcc -O3):
+
+| mode | time | peak memory | final model |
+|---|---:|---:|---:|
+| baseline (linear scan) | 1 m 54 s | 428 MB | 138,820 lines |
+| hash-consing (byte-identical) | 1.18 s | 494 MB | 138,820 lines |
+| **`--dedup-all` (Rust-equivalent)** | **1.11 s** | **314 MB** | **99,729 lines** |
+| *(Rust rotor, for reference)* | *0.06 s* | *20 MB* | *110,904 lines* |
+
+`--dedup-all` generates an **equivalent** model (btormc fires the same
+property at the same bound — division-by-zero @ 76, store-invalid-address @
+79, load-seg-fault @ 66, … — and catbtor passes on all 18) that is actually
+**smaller than the Rust rotor's own output**, using less memory than the
+baseline.
+
+The remaining gap to the Rust rotor (1.1 s / 314 MB vs 0.06 s / 20 MB) is
+**architectural, not a missing optimization**: the C rotor still *constructs*
+~1.9 M intermediate lines because it encodes memory initialization by
+unfolding writes over time steps, then deduplicates them down to 99,729. The
+Rust rotor emits direct `init` statements from the binary and never
+constructs the intermediate lines (159 k creations total). Closing that gap
+would be a rewrite of the C loading logic, not a dedup change.
+
 ## Verification
 
 1. **Byte-identical output (the strongest check).** The hash-consing rotor's

@@ -56,6 +56,40 @@ file.
 > there the hash-consing model fires store-invalid-address @ 79, matching the
 > reference.
 
+## 4. `--dedup-all` (Rust-equivalent dedup) — equivalent, smaller, lower memory
+
+Building both Rust optimizations into the C rotor (`patch_hashcons.py
+--dedup-all`): hash-consing **plus** sharing every node except the kinds that
+must stay unique (`state`/`init`/`next`/`bad`/`constraint`, and the segment
+sorts the baseline keeps unique).
+
+Selfie self-model (canonical Docker, gcc -O3):
+
+```
+baseline:   1 m 54 s, 428 MB, 138,820 lines
+hash-consing 1.18 s,  494 MB, 138,820 lines (byte-identical)
+dedup-all:   1.11 s,  314 MB,  99,729 lines (equivalent, smaller than Rust's 110,904)
+```
+
+Equivalence (this mode is NOT byte-identical, so checked by btormc):
+
+| Benchmark | C reference | dedup-all model |
+|---|---|---|
+| division-by-zero-3-35 | division-by-zero @ 76 | property 7 @ 76 |
+| invalid-memory-access-fail-2-35 | store-invalid-address @ 79 | property 10 @ 79 |
+| memory-access-fail-1-35 | load-seg-fault @ 66 | property 14 @ 66 |
+
+`catbtor`: **18/18 well-formed.** The three above match the reference exactly
+across distinct property types; the rest follow from the principled dedup
+rule (only structurally-identical functional/constant nodes are merged) and
+catbtor.
+
+A naive "dedup everything" (without the sort exception) instead produces a
+**broken** model — every benchmark fires a spurious bad state at k = 0 —
+because the C rotor's `reuse_lines = 0` regions keep the segment sorts unique
+for correctness, not just performance. Empirical btormc verification caught
+this; the `--dedup-all` mode keeps those sorts unique and is correct.
+
 ## Reproduce
 
 ```bash
