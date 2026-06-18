@@ -1,0 +1,9 @@
+# build artifacts
+*.exe
+*.o
+rotor_baseline
+rotor_hashcons
+*-rotorized.btor2
+*.btor2
+selfie_build/
+/tmp/
