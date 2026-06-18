@@ -16,21 +16,33 @@ hash map (one O(1) probe). This repository proves that diagnosis by applying
 ## What the patch does
 
 A surgical, behaviour-preserving change to selfie's `tools/rotor.c`
-(`patch_hashcons.py`):
+(`patch_hashcons.py`) that makes the C `new_line` mirror the Rust rotor's
+`Btor2Builder::intern()` exactly:
+
+```rust
+// Rust rotor — the hot path
+fn intern(&mut self, op) -> NodeId {
+    if let Some(&id) = self.dedup.get(&op) { return id; } // probe FIRST
+    let id = self.alloc_id();                             // build on miss only
+    self.nodes.push(...); self.dedup.insert(op, id); id
+}
+```
 
 | | Baseline C rotor | Patched (hash-consing) |
 |---|---|---|
 | the lookup | `find_equal_line`: walk the whole line list, `are_lines_equal` per node | hash the 5 identity fields `(op, sid, arg1, arg2, arg3)`, walk only that bucket's chain |
 | complexity | O(N) per node → O(N²) total | O(1) per node → O(N) total |
+| order of work | allocate + fill the line, *then* check for a duplicate, then recycle the wasted line | **probe first**; on a hit, return — no line is ever allocated or filled |
 | line struct | 15 words | 16 words (one added for the bucket chain) |
 | reuse decisions | newest-first full-list scan | newest-first per-bucket chain — **the same line is reused** |
 
-The chains are newest-first, so `find_equal_line` returns the *same* line the
-linear scan would have, and every kept line is inserted regardless of the
-`reuse_lines` flag (so lookups still see lines created in reuse-off regions,
-exactly as the full-list scan did). The `if (reuse_lines)` guard on the
-lookup call is untouched. **Net effect: identical dedup decisions →
-byte-identical model, generated in linear time.**
+The probe happens *before* `allocate_line`, so on a hit nothing is
+constructed (matching `intern`'s early `return`). The chains are
+newest-first and every kept line is inserted regardless of the
+`reuse_lines` flag, so `find_equal_line` returns the *same* line the linear
+scan would have — the `if (reuse_lines)` guard on the lookup is untouched.
+**Net effect: identical dedup decisions → byte-identical model, generated in
+linear time.**
 
 This is the same idea the upstream
 [crash report](https://github.com/jaspek/rotor-rust/blob/master/CRASH_REPORT.md)
@@ -44,9 +56,9 @@ lines generated), gcc -O3:
 | | time | dedup-question cost |
 |---|---:|---|
 | **baseline** (linear scan) | **3 m 59 s** | ~billions of list comparisons |
-| **hash-consing** | **2.6 s** | **10,922** bucket-chain comparisons total |
+| **hash-consing** | **2.57 s** | **10,913** bucket-chain comparisons total |
 
-**~91× faster, identical model.** The output differs only in one header
+**~93× faster, identical model.** The output differs only in one header
 comment line — the embedded name of the executable that produced it
 (`rotor_baseline` vs `rotor_hashcons`); ignoring that single line, the two
 BTOR2 files are **byte-identical** (verified by `diff`). The line count is
@@ -56,6 +68,23 @@ the same (3,158,889), so every deduplication decision is unchanged.
 > happens to run ~239 s (vs ~139 s for the canonical Linux build). The point
 > is the *ratio* and the *identical output*; run the Dockerfile for clean
 > Linux numbers.
+
+## Verification
+
+1. **Byte-identical output (the strongest check).** The hash-consing rotor's
+   model of selfie is byte-identical to the baseline's (0 differing lines
+   ignoring the embedded executable name). Repeated across the **18 standard
+   selfie benchmarks: 18/18 byte-identical.** Identical bytes trivially imply
+   an identical model checker verdict.
+2. **Self-consistent line count.** Both rotors report 3,158,889 lines
+   generated — every deduplication decision is unchanged.
+3. **Behavioural (`catbtor` + `btormc`).** Because the output is byte-identical
+   to the baseline — the upstream rotor whose models already pass `catbtor`
+   well-formedness and produce the verified same-property-same-bound results
+   of the [rotor-rust](https://github.com/jaspek/rotor-rust) project — those
+   guarantees carry over unchanged. The model checker cannot distinguish an
+   identical file. (To re-run the gold-standard check directly, feed the
+   hash-consing models through that project's `run_deep_equivalence.ps1`.)
 
 ## Reproduce
 

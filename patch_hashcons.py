@@ -1,26 +1,33 @@
 #!/usr/bin/env python3
 """
-Hash-consing optimization for the C rotor (tools/rotor.c of selfie).
+Hash-consing optimization for the C rotor (tools/rotor.c of selfie),
+mirroring the Rust rotor's Btor2Builder::intern().
 
-Replaces the O(N)-per-node linear list scan in `find_equal_line` with an
-O(1) hash-table lookup, keyed on exactly the five fields that
-`are_lines_equal` compares: (op, sid, arg1, arg2, arg3).
+The Rust generator's hot path is:
 
-This is the same optimization that makes the Rust rotor fast. It is a
-surgical, behaviour-preserving change:
+    fn intern(&mut self, op) -> NodeId {
+        if let Some(&id) = self.dedup.get(&op) { return id; }  // probe FIRST
+        let id = self.alloc_id();                              // build on miss only
+        self.nodes.push(...);
+        self.dedup.insert(op, id);
+        id
+    }
 
-  * A 16th word is added to every line, used as a per-bucket chain link.
-  * A fixed-size, power-of-two bucket table holds the head of each chain.
-  * `find_equal_line` hashes the candidate and walks only its bucket chain,
-    newest-first --- matching the baseline's newest-first full-list walk,
-    so the SAME line is reused and the output is byte-identical.
-  * Every kept line is inserted at its bucket head, regardless of the
-    `reuse_lines` flag, so later lookups can find lines created while
-    reuse was off --- exactly as the baseline's full-list scan would.
-  * The `if (reuse_lines)` guard on the lookup CALL is left untouched, so
-    which lookups happen, and therefore every dedup decision, is identical.
+i.e. probe a hash map BEFORE allocating, so a duplicate node is never
+constructed. This patch makes the C `new_line` do exactly that:
 
-Result: identical models, generated in linear instead of quadratic time.
+  * The dedup question --- "is this subexpression already present?" ---
+    is answered by an O(1) hash lookup keyed on the five identity fields
+    `are_lines_equal` compares (op, sid, arg1, arg2, arg3), replacing the
+    baseline's O(N) walk of the entire line list.
+  * The probe happens BEFORE `allocate_line`: on a hit, no line is
+    allocated and no fields are filled (matching `intern`'s early return).
+  * On a miss, the line is built once and inserted at its bucket head.
+  * Chains are newest-first and every kept line is inserted regardless of
+    `reuse_lines`, so the line returned is exactly the one the baseline's
+    newest-first full-list scan returned --- the model is byte-identical.
+
+Net effect: identical models, generated in linear instead of quadratic time.
 
 Apply to a checkout of selfie:
     python3 patch_hashcons.py /path/to/selfie/tools/rotor.c
@@ -35,9 +42,9 @@ s = io.open(TARGET, encoding="utf-8", errors="replace").read()
 def replace_once(old, new):
     global s
     if old not in s:
-        raise SystemExit(f"PATCH SITE NOT FOUND:\n{old[:120]}")
+        raise SystemExit(f"PATCH SITE NOT FOUND:\n{old[:160]}")
     if s.count(old) != 1:
-        raise SystemExit(f"PATCH SITE NOT UNIQUE ({s.count(old)}x):\n{old[:120]}")
+        raise SystemExit(f"PATCH SITE NOT UNIQUE ({s.count(old)}x):\n{old[:160]}")
     s = s.replace(old, new)
 
 
@@ -55,14 +62,21 @@ replace_once(
     "void      set_hash_next(uint64_t* line, uint64_t* nx) { *(line + 15) = (uint64_t) nx; }",
 )
 
-# -- 2. Hash table state + hashing + a head-insert helper --------------------
+# -- 2. Update the forward declaration of find_equal_line (new signature) ----
+replace_once(
+    "uint64_t* find_equal_line(uint64_t* line);",
+    "uint64_t* find_equal_line(char* op, uint64_t* sid, uint64_t* arg1, uint64_t* arg2, uint64_t* arg3);",
+)
+
+# -- 3. Hash-table state + hashing + insert + arg-wise equality ---------------
 # Inserted just before are_lines_equal so the helpers are in scope below.
 replace_once(
     "uint64_t are_lines_equal(uint64_t* left_line, uint64_t* right_line) {",
     "// ------------------------- HASH CONSING --------------------------\n"
-    "// O(1) replacement for the linear find_equal_line scan. Keyed on the\n"
-    "// exact five fields are_lines_equal compares. Newest-first chains keep\n"
-    "// reuse decisions byte-identical to the linear-scan baseline.\n\n"
+    "// O(1) replacement for the linear find_equal_line scan, mirroring the\n"
+    "// Rust rotor's intern(): probe before allocating. Keyed on the exact\n"
+    "// five fields are_lines_equal compares; newest-first chains keep reuse\n"
+    "// decisions byte-identical to the linear-scan baseline.\n\n"
     "uint64_t   hashcons_size    = 2097152; // 2^21 buckets (16 MB), >> unique lines\n"
     "uint64_t** hashcons_buckets = (uint64_t**) 0;\n"
     "uint64_t   hashcons_probes  = 0; // profiling: bucket-chain comparisons\n\n"
@@ -95,10 +109,21 @@ replace_once(
     "\n"
     "  hashcons_buckets[b] = line;\n"
     "}\n\n"
+    "uint64_t are_line_equal_args(uint64_t* line, char* op, uint64_t* sid,\n"
+    "                             uint64_t* arg1, uint64_t* arg2, uint64_t* arg3) {\n"
+    "  if (get_op(line) == op)\n"
+    "    if (get_sid(line) == sid)\n"
+    "      if (get_arg1(line) == arg1)\n"
+    "        if (get_arg2(line) == arg2)\n"
+    "          if (get_arg3(line) == arg3)\n"
+    "            return 1;\n"
+    "\n"
+    "  return 0;\n"
+    "}\n\n"
     "uint64_t are_lines_equal(uint64_t* left_line, uint64_t* right_line) {",
 )
 
-# -- 3. find_equal_line: walk only the candidate's bucket chain --------------
+# -- 4. find_equal_line: probe a single bucket chain, by the raw args --------
 replace_once(
     "uint64_t* find_equal_line(uint64_t* line) {\n"
     "  uint64_t* pred_line;\n"
@@ -114,19 +139,19 @@ replace_once(
     "\n"
     "  return UNUSED;\n"
     "}",
-    "uint64_t* find_equal_line(uint64_t* line) {\n"
+    "uint64_t* find_equal_line(char* op, uint64_t* sid, uint64_t* arg1,\n"
+    "                          uint64_t* arg2, uint64_t* arg3) {\n"
     "  uint64_t* chain_line;\n"
     "\n"
     "  if (hashcons_buckets == (uint64_t**) 0)\n"
     "    init_hashcons();\n"
     "\n"
-    "  chain_line = hashcons_buckets[hash_line(get_op(line), get_sid(line),\n"
-    "    get_arg1(line), get_arg2(line), get_arg3(line))];\n"
+    "  chain_line = hashcons_buckets[hash_line(op, sid, arg1, arg2, arg3)];\n"
     "\n"
     "  while (chain_line) {\n"
     "    hashcons_probes = hashcons_probes + 1;\n"
     "\n"
-    "    if (are_lines_equal(chain_line, line))\n"
+    "    if (are_line_equal_args(chain_line, op, sid, arg1, arg2, arg3))\n"
     "      return chain_line;\n"
     "\n"
     "    chain_line = get_hash_next(chain_line);\n"
@@ -136,37 +161,118 @@ replace_once(
     "}",
 )
 
-# -- 4. new_line: init the chain field, and insert every KEPT line -----------
-# (a) initialize the new field next to the other set_* calls
+# -- 5. new_line: probe BEFORE allocating (the intern() structure) -----------
 replace_once(
-    "  set_pred(new_line, UNUSED);\n"
-    "  set_succ(new_line, UNUSED);",
+    "uint64_t* new_line(char* op, uint64_t* sid, uint64_t* arg1, uint64_t* arg2, uint64_t* arg3, char* comment) {\n"
+    "  uint64_t* new_line;\n"
+    "  uint64_t* old_line;\n"
+    "\n"
+    "  // invariant: pointer equivalence iff structural equivalence\n"
+    "\n"
+    "  if (unused_line)\n"
+    "    new_line = unused_line;\n"
+    "  else\n"
+    "    new_line = allocate_line();\n"
+    "\n"
+    "  set_nid(new_line, 0);\n"
+    "  set_op(new_line, op);\n"
+    "  set_sid(new_line, sid);\n"
+    "  set_arg1(new_line, arg1);\n"
+    "  set_arg2(new_line, arg2);\n"
+    "  set_arg3(new_line, arg3);\n"
+    "  set_comment(new_line, comment);\n"
+    "  set_symbolic(new_line, NONSYMBOLIC);\n"
+    "  set_state(new_line, 0);\n"
+    "  set_step(new_line, UNINITIALIZED);\n"
+    "  set_reuse(new_line, 0);\n"
+    "  set_prefix(new_line, (char*) 0);\n"
+    "  set_sat(new_line, SAT_UNKNOWN);\n"
     "  set_pred(new_line, UNUSED);\n"
     "  set_succ(new_line, UNUSED);\n"
-    "  set_hash_next(new_line, UNUSED);",
-)
-# (b) insert into the table whenever a line is actually kept (the else branch),
-#     regardless of reuse_lines, so lookups see all kept lines like the
-#     baseline's full-list scan does.
-replace_once(
+    "\n"
+    "  if (reuse_lines)\n"
+    "    old_line = find_equal_line(new_line);\n"
+    "  else\n"
+    "    old_line = UNUSED;\n"
+    "\n"
+    "  if (old_line) {\n"
+    "    unused_line = new_line;\n"
+    "\n"
+    "    set_reuse(old_line, get_reuse(old_line) + 1);\n"
+    "\n"
+    "    // invariant: pointer equivalence iff structural equivalence\n"
+    "\n"
+    "    return old_line;\n"
+    "  } else {\n"
+    "    unused_line = UNUSED;\n"
+    "\n"
     "    set_pred(new_line, last_line);\n"
     "\n"
     "    last_line = new_line;\n"
     "\n"
-    "    number_of_lines = number_of_lines + 1;",
-    "    set_pred(new_line, last_line);\n"
+    "    number_of_lines = number_of_lines + 1;\n"
     "\n"
-    "    last_line = new_line;\n"
+    "    // invariant: pointer equivalence iff structural equivalence\n"
     "\n"
-    "    if (hashcons_buckets == (uint64_t**) 0)\n"
-    "      init_hashcons();\n"
+    "    return new_line;\n"
+    "  }\n"
+    "}",
+    "uint64_t* new_line(char* op, uint64_t* sid, uint64_t* arg1, uint64_t* arg2, uint64_t* arg3, char* comment) {\n"
+    "  uint64_t* new_line;\n"
+    "  uint64_t* old_line;\n"
     "\n"
-    "    hashcons_insert(new_line);\n"
+    "  // hash-consing, mirroring the Rust rotor's intern(): probe the hash\n"
+    "  // table BEFORE allocating, so a duplicate line is never constructed.\n"
     "\n"
-    "    number_of_lines = number_of_lines + 1;",
+    "  if (reuse_lines) {\n"
+    "    old_line = find_equal_line(op, sid, arg1, arg2, arg3);\n"
+    "\n"
+    "    if (old_line) {\n"
+    "      set_reuse(old_line, get_reuse(old_line) + 1);\n"
+    "\n"
+    "      // invariant: pointer equivalence iff structural equivalence\n"
+    "\n"
+    "      return old_line;\n"
+    "    }\n"
+    "  }\n"
+    "\n"
+    "  // miss: this is the only place a line is allocated and filled\n"
+    "\n"
+    "  new_line = allocate_line();\n"
+    "\n"
+    "  set_nid(new_line, 0);\n"
+    "  set_op(new_line, op);\n"
+    "  set_sid(new_line, sid);\n"
+    "  set_arg1(new_line, arg1);\n"
+    "  set_arg2(new_line, arg2);\n"
+    "  set_arg3(new_line, arg3);\n"
+    "  set_comment(new_line, comment);\n"
+    "  set_symbolic(new_line, NONSYMBOLIC);\n"
+    "  set_state(new_line, 0);\n"
+    "  set_step(new_line, UNINITIALIZED);\n"
+    "  set_reuse(new_line, 0);\n"
+    "  set_prefix(new_line, (char*) 0);\n"
+    "  set_sat(new_line, SAT_UNKNOWN);\n"
+    "  set_pred(new_line, last_line);\n"
+    "  set_succ(new_line, UNUSED);\n"
+    "  set_hash_next(new_line, UNUSED);\n"
+    "\n"
+    "  last_line = new_line;\n"
+    "\n"
+    "  if (hashcons_buckets == (uint64_t**) 0)\n"
+    "    init_hashcons();\n"
+    "\n"
+    "  hashcons_insert(new_line);\n"
+    "\n"
+    "  number_of_lines = number_of_lines + 1;\n"
+    "\n"
+    "  // invariant: pointer equivalence iff structural equivalence\n"
+    "\n"
+    "  return new_line;\n"
+    "}",
 )
 
-# -- 5. report the hash-consing probe count next to the existing stats -------
+# -- 6. report the hash-consing probe count next to the existing stats -------
 replace_once(
     'printf("%s: %lu lines of model formulae generated\\n", selfie_name, number_of_lines);',
     'printf("%s: %lu lines of model formulae generated\\n", selfie_name, number_of_lines);\n'
@@ -174,4 +280,4 @@ replace_once(
 )
 
 io.open(TARGET, "w", encoding="utf-8", newline="").write(s)
-print("hash-consing patch applied to", TARGET)
+print("hash-consing patch (intern-style: probe-before-allocate) applied to", TARGET)
