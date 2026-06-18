@@ -1,0 +1,214 @@
+diff --git C:/Users/jasko/AppData/Local/Temp/rotor_baseline.c C:/Users/jasko/AppData/Local/Temp/rotor_dedupall.c
+index c413b00..b9e57b7 100644
+--- C:/Users/jasko/AppData/Local/Temp/rotor_baseline.c
++++ C:/Users/jasko/AppData/Local/Temp/rotor_dedupall.c
+@@ -68,9 +68,13 @@ support for reasoning about concurrent code is future work.
+ // *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~ *~*~
+ 
+ uint64_t* allocate_line() {
+-  return smalloc(7 * sizeof(uint64_t*) + 3 * sizeof(char*) + 5 * sizeof(uint64_t));
++  return smalloc(8 * sizeof(uint64_t*) + 3 * sizeof(char*) + 5 * sizeof(uint64_t));
+ }
+ 
++// hash-consing: per-bucket chain link (word 15)
++uint64_t* get_hash_next(uint64_t* line)               { return (uint64_t*) *(line + 15); }
++void      set_hash_next(uint64_t* line, uint64_t* nx) { *(line + 15) = (uint64_t) nx; }
++
+ uint64_t  get_nid(uint64_t* line)      { return *line; }
+ char*     get_op(uint64_t* line)       { return (char*)     *(line + 1); }
+ uint64_t* get_sid(uint64_t* line)      { return (uint64_t*) *(line + 2); }
+@@ -106,7 +110,7 @@ void set_succ(uint64_t* line, uint64_t* succ)    { *(line + 14) = (uint64_t) suc
+ uint64_t* allocate_lines(uint64_t number_of_lines);
+ 
+ uint64_t  are_lines_equal(uint64_t* left_line, uint64_t* right_line);
+-uint64_t* find_equal_line(uint64_t* line);
++uint64_t* find_equal_line(char* op, uint64_t* sid, uint64_t* arg1, uint64_t* arg2, uint64_t* arg3);
+ 
+ uint64_t* new_line(char* op, uint64_t* sid, uint64_t* arg1, uint64_t* arg2, uint64_t* arg3, char* comment);
+ 
+@@ -3681,6 +3685,72 @@ uint64_t* allocate_lines(uint64_t number_of_lines) {
+   return zmalloc(number_of_lines * sizeof(uint64_t*));
+ }
+ 
++// ------------------------- HASH CONSING --------------------------
++// O(1) replacement for the linear find_equal_line scan, mirroring the
++// Rust rotor's intern(): probe before allocating. Keyed on the exact
++// five fields are_lines_equal compares; newest-first chains keep reuse
++// decisions byte-identical to the linear-scan baseline.
++
++uint64_t   hashcons_size    = 2097152; // 2^21 buckets (16 MB), >> unique lines
++uint64_t** hashcons_buckets = (uint64_t**) 0;
++uint64_t   hashcons_probes  = 0; // profiling: bucket-chain comparisons
++
++void init_hashcons() {
++  hashcons_buckets = (uint64_t**) zmalloc(hashcons_size * sizeof(uint64_t*));
++}
++
++uint64_t hash_line(char* op, uint64_t* sid, uint64_t* arg1,
++                   uint64_t* arg2, uint64_t* arg3) {
++  uint64_t h;
++
++  // FNV-1a-style mix over the five identity words (op is a stable
++  // string-literal pointer, matching are_lines_equal's '==' on op).
++  h = 14695981039346656037U;
++  h = (h ^ (uint64_t) op)   * 1099511628211U;
++  h = (h ^ (uint64_t) sid)  * 1099511628211U;
++  h = (h ^ (uint64_t) arg1) * 1099511628211U;
++  h = (h ^ (uint64_t) arg2) * 1099511628211U;
++  h = (h ^ (uint64_t) arg3) * 1099511628211U;
++  h = h ^ (h >> 32);
++
++  return h % hashcons_size;
++}
++
++uint64_t should_dedup(char* op) {
++  if (op == OP_STATE)      return 0;
++  if (op == OP_INPUT)      return 0;
++  if (op == OP_INIT)       return 0;
++  if (op == OP_NEXT)       return 0;
++  if (op == OP_BAD)        return 0;
++  if (op == OP_CONSTRAINT) return 0;
++  if (op == OP_SORT)       return reuse_lines; // segment sorts stay unique
++
++  return 1; // constants and all combinational logic: always share
++}
++
++void hashcons_insert(uint64_t* line) {
++  uint64_t b;
++
++  b = hash_line(get_op(line), get_sid(line),
++                get_arg1(line), get_arg2(line), get_arg3(line));
++
++  set_hash_next(line, hashcons_buckets[b]); // insert at head (newest first)
++
++  hashcons_buckets[b] = line;
++}
++
++uint64_t are_line_equal_args(uint64_t* line, char* op, uint64_t* sid,
++                             uint64_t* arg1, uint64_t* arg2, uint64_t* arg3) {
++  if (get_op(line) == op)
++    if (get_sid(line) == sid)
++      if (get_arg1(line) == arg1)
++        if (get_arg2(line) == arg2)
++          if (get_arg3(line) == arg3)
++            return 1;
++
++  return 0;
++}
++
+ uint64_t are_lines_equal(uint64_t* left_line, uint64_t* right_line) {
+   // assert: pointer equivalence iff structural equivalence
+ 
+@@ -3694,16 +3764,22 @@ uint64_t are_lines_equal(uint64_t* left_line, uint64_t* right_line) {
+   return 0;
+ }
+ 
+-uint64_t* find_equal_line(uint64_t* line) {
+-  uint64_t* pred_line;
++uint64_t* find_equal_line(char* op, uint64_t* sid, uint64_t* arg1,
++                          uint64_t* arg2, uint64_t* arg3) {
++  uint64_t* chain_line;
++
++  if (hashcons_buckets == (uint64_t**) 0)
++    init_hashcons();
++
++  chain_line = hashcons_buckets[hash_line(op, sid, arg1, arg2, arg3)];
+ 
+-  pred_line = last_line;
++  while (chain_line) {
++    hashcons_probes = hashcons_probes + 1;
+ 
+-  while (pred_line) {
+-    if (are_lines_equal(pred_line, line))
+-      return pred_line;
++    if (are_line_equal_args(chain_line, op, sid, arg1, arg2, arg3))
++      return chain_line;
+ 
+-    pred_line = get_pred(pred_line);
++    chain_line = get_hash_next(chain_line);
+   }
+ 
+   return UNUSED;
+@@ -3713,12 +3789,24 @@ uint64_t* new_line(char* op, uint64_t* sid, uint64_t* arg1, uint64_t* arg2, uint
+   uint64_t* new_line;
+   uint64_t* old_line;
+ 
+-  // invariant: pointer equivalence iff structural equivalence
++  // hash-consing, mirroring the Rust rotor's intern(): probe the hash
++  // table BEFORE allocating, so a duplicate line is never constructed.
+ 
+-  if (unused_line)
+-    new_line = unused_line;
+-  else
+-    new_line = allocate_line();
++  if (should_dedup(op)) {
++    old_line = find_equal_line(op, sid, arg1, arg2, arg3);
++
++    if (old_line) {
++      set_reuse(old_line, get_reuse(old_line) + 1);
++
++      // invariant: pointer equivalence iff structural equivalence
++
++      return old_line;
++    }
++  }
++
++  // miss: this is the only place a line is allocated and filled
++
++  new_line = allocate_line();
+ 
+   set_nid(new_line, 0);
+   set_op(new_line, op);
+@@ -3733,35 +3821,22 @@ uint64_t* new_line(char* op, uint64_t* sid, uint64_t* arg1, uint64_t* arg2, uint
+   set_reuse(new_line, 0);
+   set_prefix(new_line, (char*) 0);
+   set_sat(new_line, SAT_UNKNOWN);
+-  set_pred(new_line, UNUSED);
++  set_pred(new_line, last_line);
+   set_succ(new_line, UNUSED);
++  set_hash_next(new_line, UNUSED);
+ 
+-  if (reuse_lines)
+-    old_line = find_equal_line(new_line);
+-  else
+-    old_line = UNUSED;
+-
+-  if (old_line) {
+-    unused_line = new_line;
+-
+-    set_reuse(old_line, get_reuse(old_line) + 1);
++  last_line = new_line;
+ 
+-    // invariant: pointer equivalence iff structural equivalence
++  if (hashcons_buckets == (uint64_t**) 0)
++    init_hashcons();
+ 
+-    return old_line;
+-  } else {
+-    unused_line = UNUSED;
+-
+-    set_pred(new_line, last_line);
+-
+-    last_line = new_line;
++  hashcons_insert(new_line);
+ 
+-    number_of_lines = number_of_lines + 1;
++  number_of_lines = number_of_lines + 1;
+ 
+-    // invariant: pointer equivalence iff structural equivalence
++  // invariant: pointer equivalence iff structural equivalence
+ 
+-    return new_line;
+-  }
++  return new_line;
+ }
+ 
+ uint64_t* new_bitvec(uint64_t size_in_bits, char* comment) {
+@@ -12094,6 +12169,7 @@ void model_rotor() {
+   }
+ 
+   printf("%s: %lu lines of model formulae generated\n", selfie_name, number_of_lines);
++  printf("%s: HASHCONS bucket-chain comparisons: %lu\n", selfie_name, hashcons_probes);
+ 
+   printf("%s: --------------------------------------------------------------------------------\n", selfie_name);
+ }

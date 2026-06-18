@@ -159,6 +159,21 @@ and, as a side benefit, universal hash-consing would also make the
 [`reuse_lines = 0` crash](https://github.com/jaspek/rotor-rust/blob/master/CRASH_REPORT.md)
 impossible, since identical sorts always share a pointer.
 
+## The optimized C
+
+The actual optimized C is in the repo three ways:
+
+- **`src/rotor_hashcons.c`, `src/rotor_dedupall.c`** — the full optimized
+  sources, ready to drop into a selfie checkout and `make rotor`.
+- **`patches/rotor_hashcons.patch`, `patches/rotor_dedupall.patch`** — the
+  precise unified diffs against upstream `tools/rotor.c` (~64–76 changed
+  lines), appl[y]able with `patch` or `git apply`.
+- **`patch_hashcons.py`** — a script that re-derives the change from any
+  upstream `rotor.c` (robust to line-number drift), used by the Dockerfile.
+
+All three produce identical results (verified). The C files are derived from
+selfie's `tools/rotor.c` (BSD-2-Clause); see `NOTICE` and `src/README.md`.
+
 ## Files
 
 - `patch_hashcons.py` — the optimization, as string-surgical edits to
