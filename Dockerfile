@@ -25,13 +25,14 @@ RUN make selfie && make rotor && cp rotor /rotor-baseline
 RUN python3 /patch_hashcons.py tools/rotor.c && make rotor && cp rotor /rotor-hashcons
 
 # Self-compile selfie to a binary, then model it with both rotors.
+# NOTE: rotor writes the model next to its INPUT, i.e. /tmp/selfie-rotorized.btor2.
 RUN ./selfie -c selfie.c -o /tmp/selfie.m \
  && echo "=== BASELINE (linear scan) ===" \
  && /usr/bin/time -v /rotor-baseline -m64 -l /tmp/selfie.m - 0 \
-      > /tmp/base.out 2> /tmp/base.time ; mv selfie-rotorized.btor2 /tmp/base.btor2 \
+      > /tmp/base.out 2> /tmp/base.time ; mv /tmp/selfie-rotorized.btor2 /tmp/base.btor2 \
  && echo "=== HASHCONS (hash table) ===" \
  && /usr/bin/time -v /rotor-hashcons -m64 -l /tmp/selfie.m - 0 \
-      > /tmp/hc.out 2> /tmp/hc.time ; mv selfie-rotorized.btor2 /tmp/hc.btor2 ; true
+      > /tmp/hc.out 2> /tmp/hc.time ; mv /tmp/selfie-rotorized.btor2 /tmp/hc.btor2 ; true
 
 CMD ["bash","-lc","\
 echo '== generation time ==';\
