@@ -6,7 +6,7 @@ The actual optimized C, for direct viewing and use. Each file is selfie's
 
 | File | Optimization | Output vs baseline |
 |---|---|---|
-| `rotor_hashcons.c` | O(1) hash-consing (probe-before-allocate, intern-style) | **byte-identical**, ~95x faster generation |
+| `rotor_hashcons.c` | O(1) hash-consing (probe-before-allocate, intern-style) | **byte-identical**, ~93x faster generation |
 | `rotor_dedupall.c` | hash-consing **+** dedup everywhere except unique kinds | **equivalent** (same btormc verdicts), smaller model |
 
 Only ~64–76 lines differ from the upstream baseline; see `../patches/` for

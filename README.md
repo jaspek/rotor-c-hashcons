@@ -187,8 +187,8 @@ suggested as a fix, taken further into a full performance optimization.
    identical file. The `--dedup-all` variant, whose output legitimately
    differs, was validated with the full differential criterion instead:
    **36/36 paired btormc verdicts identical to the baseline** across the 18
-   benchmarks under both exit-code configurations (see
-   `DIFFERENTIAL_VALIDATION.md`).
+   benchmarks under both exit-code configurations (full table in
+   `VERIFICATION.md`).
 
 ---
 
@@ -205,8 +205,9 @@ suggested as a fix, taken further into a full performance optimization.
 - `Dockerfile` — clean Linux build + measurement of both rotors
 - `build_host.sh` — host build (Linux or Windows/mingw)
 - `dprintf_shim.h` — POSIX `dprintf` shim for Windows builds
-- `VERIFICATION.md`, `DIFFERENTIAL_VALIDATION.md` — the measurement and
-  validation records
+- `verify_benchmarks.sh` — 18-benchmark byte-identity + btormc-verdict sweep
+  (runs inside the `rotor-hashcons` image)
+- `VERIFICATION.md` — the complete measurement and validation record
 
 All three forms of the optimization produce identical results (verified).
 The C files are derived from selfie's `tools/rotor.c` (BSD-2-Clause); see
