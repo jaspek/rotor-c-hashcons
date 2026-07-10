@@ -1,7 +1,7 @@
 # rotor-c-hashcons
 
 **The one optimization that makes the Rust rotor fast, back-ported to the
-original C rotor — same code base, byte-identical output, ~90–100× faster
+original C rotor — same code base, byte-identical output, ~93× faster
 model generation.**
 
 The [Rust reimplementation of rotor](https://github.com/jaspek/rotor-rust)
@@ -13,46 +13,49 @@ system?"* The C rotor walks a linked list of every previous line
 hash map (one O(1) probe). This repository proves that diagnosis by applying
 **exactly that change to the C rotor** and measuring the result.
 
-## What the patch does
+The repository ships the optimization three ways: full patched sources
+(`src/`), unified diffs against upstream (`patches/`), and a script that
+re-derives the change from any upstream `rotor.c` (`patch_hashcons.py`).
 
-A surgical, behaviour-preserving change to selfie's `tools/rotor.c`
-(`patch_hashcons.py`) that makes the C `new_line` mirror the Rust rotor's
-`Btor2Builder::intern()` exactly:
+---
 
-```rust
-// Rust rotor — the hot path
-fn intern(&mut self, op) -> NodeId {
-    if let Some(&id) = self.dedup.get(&op) { return id; } // probe FIRST
-    let id = self.alloc_id();                             // build on miss only
-    self.nodes.push(...); self.dedup.insert(op, id); id
-}
+## Reproduce
+
+### Linux, clean (recommended)
+
+```bash
+docker build -t rotor-hashcons -f Dockerfile .
+docker run --rm rotor-hashcons
 ```
 
-| | Baseline C rotor | Patched (hash-consing) |
-|---|---|---|
-| the lookup | `find_equal_line`: walk the whole line list, `are_lines_equal` per node | hash the 5 identity fields `(op, sid, arg1, arg2, arg3)`, walk only that bucket's chain |
-| complexity | O(N) per node → O(N²) total | O(1) per node → O(N) total |
-| order of work | allocate + fill the line, *then* check for a duplicate, then recycle the wasted line | **probe first**; on a hit, return — no line is ever allocated or filled |
-| line struct | 15 words | 16 words (one added for the bucket chain) |
-| reuse decisions | newest-first full-list scan | newest-first per-bucket chain — **the same line is reused** |
+This clones upstream selfie, builds the baseline rotor, applies the patch,
+builds the hash-consing rotor, models selfie with both, and prints the
+timing, the line counts, and whether the models are identical.
 
-The probe happens *before* `allocate_line`, so on a hit nothing is
-constructed (matching `intern`'s early `return`). The chains are
-newest-first and every kept line is inserted regardless of the
-`reuse_lines` flag, so `find_equal_line` returns the *same* line the linear
-scan would have — the `if (reuse_lines)` guard on the lookup is untouched.
-**Net effect: identical dedup decisions → byte-identical model, generated in
-linear time.**
+### Host (Linux directly, or Windows via the bundled shim)
 
-This is the same idea the upstream
-[crash report](https://github.com/jaspek/rotor-rust/blob/master/CRASH_REPORT.md)
-suggested as a fix, taken further into a full performance optimization.
+```bash
+./build_host.sh /path/to/selfie /path/to/selfie.m
+```
 
-## Measured result
+On Windows the script uses `dprintf_shim.h` (mingw lacks POSIX `dprintf`)
+and maps `uint64_t` to a 64-bit type.
+
+### Apply the patch to a selfie checkout directly
+
+```bash
+cd selfie
+git apply /path/to/patches/rotor_hashcons.patch   # or rotor_dedupall.patch
+make rotor
+```
+
+---
+
+## Results
 
 **Canonical numbers** (measured in the rotor-rust validation environment,
 the same container as every number in the paper): baseline **139 s**,
-hash-consed **1.5 s** — **~93x** — with byte-identical output. The tables
+hash-consed **1.5 s** — **~93×** — with byte-identical output. The tables
 below are independent re-measurements on a second machine and show the
 same picture.
 
@@ -77,12 +80,12 @@ the same (3,158,889), so every deduplication decision is unchanged.
 > is the *ratio* and the *identical output*; run the Dockerfile for clean
 > Linux numbers.
 
-## Two modes: matching both of the Rust rotor's optimizations
+### Two modes: matching both of the Rust rotor's optimizations
 
 The Rust rotor is fast for **two** reasons, and `patch_hashcons.py` ports both:
 
 1. **Hash-consing** (O(1) dedup lookup) — the default. Byte-identical output,
-   ~93x faster than baseline (above).
+   ~93× faster than baseline (above).
 2. **Deduplicate everywhere** (`--dedup-all`) — the Rust builder shares every
    node except the kinds that must stay unique (`state`, `init`, `next`,
    `bad`, `constraint`; inputs are keyed on their symbol). Porting this to C
@@ -115,6 +118,58 @@ Rust rotor emits direct `init` statements from the binary and never
 constructs the intermediate lines (159 k creations total). Closing that gap
 would be a rewrite of the C loading logic, not a dedup change.
 
+---
+
+## How the patch works
+
+A surgical, behaviour-preserving change to selfie's `tools/rotor.c`
+(`patch_hashcons.py`) that makes the C `new_line` mirror the Rust rotor's
+`Btor2Builder::intern()` exactly:
+
+```rust
+// Rust rotor — the hot path
+fn intern(&mut self, op) -> NodeId {
+    if let Some(&id) = self.dedup.get(&op) { return id; } // probe FIRST
+    let id = self.alloc_id();                             // build on miss only
+    self.nodes.push(...); self.dedup.insert(op, id); id
+}
+```
+
+| | Baseline C rotor | Patched (hash-consing) |
+|---|---|---|
+| the lookup | `find_equal_line`: walk the whole line list, `are_lines_equal` per node | hash the 5 identity fields `(op, sid, arg1, arg2, arg3)`, walk only that bucket's chain |
+| complexity | O(N) per node → O(N²) total | O(1) per node → O(N) total |
+| order of work | allocate + fill the line, *then* check for a duplicate, then recycle the wasted line | **probe first**; on a hit, return — no line is ever allocated or filled |
+| line struct | 15 words | 16 words (one added for the bucket chain) |
+| reuse decisions | newest-first full-list scan | newest-first per-bucket chain — **the same line is reused** |
+
+The probe happens *before* `allocate_line`, so on a hit nothing is
+constructed (matching `intern`'s early `return`). The chains are
+newest-first and every kept line is inserted regardless of the
+`reuse_lines` flag, so `find_equal_line` returns the *same* line the linear
+scan would have — the `if (reuse_lines)` guard on the lookup is untouched.
+**Net effect: identical dedup decisions → byte-identical model, generated in
+linear time.**
+
+### Why the output is byte-identical, not merely equivalent
+
+The patch changes *how a duplicate is found*, never *which lines are
+considered duplicates*. `are_lines_equal` is unchanged; the hash only
+narrows the search to candidates that could possibly be equal. Because the
+per-bucket chains preserve newest-first order and contain every kept line,
+the first structural match returned is exactly the one the full-list scan
+returned. The reference's `match_sorts` pointer-equality invariant
+("pointer equivalence iff structural equivalence") is therefore preserved —
+and, as a side benefit, universal hash-consing would also make the
+[`reuse_lines = 0` crash](https://github.com/jaspek/rotor-rust/blob/master/docs/VERIFICATION.md)
+impossible, since identical sorts always share a pointer.
+
+This is the same idea the upstream
+[crash report](https://github.com/jaspek/rotor-rust/blob/master/docs/VERIFICATION.md)
+suggested as a fix, taken further into a full performance optimization.
+
+---
+
 ## Verification
 
 1. **Byte-identical output (the strongest check).** The hash-consing rotor's
@@ -129,66 +184,33 @@ would be a rewrite of the C loading logic, not a dedup change.
    well-formedness and produce the verified same-property-same-bound results
    of the [rotor-rust](https://github.com/jaspek/rotor-rust) project — those
    guarantees carry over unchanged. The model checker cannot distinguish an
-   identical file. (To re-run the gold-standard check directly, feed the
-   hash-consing models through that project's `run_deep_equivalence.ps1`.)
+   identical file. The `--dedup-all` variant, whose output legitimately
+   differs, was validated with the full differential criterion instead:
+   **36/36 paired btormc verdicts identical to the baseline** across the 18
+   benchmarks under both exit-code configurations (see
+   `DIFFERENTIAL_VALIDATION.md`).
 
-## Reproduce
+---
 
-### Linux, clean (recommended)
+## Repository contents
 
-```bash
-docker build -t rotor-hashcons -f Dockerfile .
-docker run --rm rotor-hashcons
-```
-
-This clones upstream selfie, builds the baseline rotor, applies the patch,
-builds the hash-consing rotor, models selfie with both, and prints the
-timing, the line counts, and whether the models are identical.
-
-### Host (Linux directly, or Windows via the bundled shim)
-
-```bash
-./build_host.sh /path/to/selfie /path/to/selfie.m
-```
-
-On Windows the script uses `dprintf_shim.h` (mingw lacks POSIX `dprintf`)
-and maps `uint64_t` to a 64-bit type.
-
-## Why the output is byte-identical, not merely equivalent
-
-The patch changes *how a duplicate is found*, never *which lines are
-considered duplicates*. `are_lines_equal` is unchanged; the hash only
-narrows the search to candidates that could possibly be equal. Because the
-per-bucket chains preserve newest-first order and contain every kept line,
-the first structural match returned is exactly the one the full-list scan
-returned. The professor's `match_sorts` pointer-equality invariant
-("pointer equivalence iff structural equivalence") is therefore preserved —
-and, as a side benefit, universal hash-consing would also make the
-[`reuse_lines = 0` crash](https://github.com/jaspek/rotor-rust/blob/master/CRASH_REPORT.md)
-impossible, since identical sorts always share a pointer.
-
-## The optimized C
-
-The actual optimized C is in the repo three ways:
-
-- **`src/rotor_hashcons.c`, `src/rotor_dedupall.c`** — the full optimized
-  sources, ready to drop into a selfie checkout and `make rotor`.
-- **`patches/rotor_hashcons.patch`, `patches/rotor_dedupall.patch`** — the
+- `src/rotor_hashcons.c`, `src/rotor_dedupall.c` — the full optimized
+  sources, ready to drop into a selfie checkout and `make rotor`
+- `patches/rotor_hashcons.patch`, `patches/rotor_dedupall.patch` — the
   precise unified diffs against upstream `tools/rotor.c` (~64–76 changed
-  lines), appl[y]able with `patch` or `git apply`.
-- **`patch_hashcons.py`** — a script that re-derives the change from any
-  upstream `rotor.c` (robust to line-number drift), used by the Dockerfile.
-
-All three produce identical results (verified). The C files are derived from
-selfie's `tools/rotor.c` (BSD-2-Clause); see `NOTICE` and `src/README.md`.
-
-## Files
-
-- `patch_hashcons.py` — the optimization, as string-surgical edits to
-  `tools/rotor.c` (robust to line-number drift; verifies each site is unique)
+  lines), applyable with `patch` or `git apply`
+- `patch_hashcons.py` — re-derives the change from any upstream `rotor.c`
+  (robust to line-number drift; verifies each site is unique); used by the
+  Dockerfile
 - `Dockerfile` — clean Linux build + measurement of both rotors
 - `build_host.sh` — host build (Linux or Windows/mingw)
 - `dprintf_shim.h` — POSIX `dprintf` shim for Windows builds
+- `VERIFICATION.md`, `DIFFERENTIAL_VALIDATION.md` — the measurement and
+  validation records
+
+All three forms of the optimization produce identical results (verified).
+The C files are derived from selfie's `tools/rotor.c` (BSD-2-Clause); see
+`NOTICE` and `src/README.md`.
 
 ## Attribution
 
