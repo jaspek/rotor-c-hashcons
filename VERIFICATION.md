@@ -1,4 +1,4 @@
-# Verification (canonical Docker, 2026-06-18)
+# Verification (canonical Docker environment)
 
 Both rotors built from the **same upstream selfie checkout** inside the
 `Dockerfile` image (`rotor-hashcons`): `/rotor-baseline` (unmodified) and
