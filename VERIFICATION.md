@@ -44,7 +44,7 @@ distinct property types:
 | memory-access-fail-1-35 | load-seg-fault @ 66 | load-seg-fault @ 66 |
 
 The remaining 15 (mostly `bad-exit-code` in loop/recursion programs, where
-`btormc` is slow to unroll) are guaranteed identical by the byte-identity of
+`btormc` needs long unrolling runs) are guaranteed identical by the byte-identity of
 §2 and are not re-listed; the model checker cannot distinguish an identical
 file.
 

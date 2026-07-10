@@ -139,7 +139,7 @@ fn intern(&mut self, op) -> NodeId {
 |---|---|---|
 | the lookup | `find_equal_line`: walk the whole line list, `are_lines_equal` per node | hash the 5 identity fields `(op, sid, arg1, arg2, arg3)`, walk only that bucket's chain |
 | complexity | O(N) per node → O(N²) total | O(1) per node → O(N) total |
-| order of work | allocate + fill the line, *then* check for a duplicate, then recycle the wasted line | **probe first**; on a hit, return — no line is ever allocated or filled |
+| order of work | allocate + fill the line, *then* check for a duplicate, then recycle the unused line | **probe first**; on a hit, return — no line is ever allocated or filled |
 | line struct | 15 words | 16 words (one added for the bucket chain) |
 | reuse decisions | newest-first full-list scan | newest-first per-bucket chain — **the same line is reused** |
 
