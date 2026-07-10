@@ -50,8 +50,16 @@ suggested as a fix, taken further into a full performance optimization.
 
 ## Measured result
 
-Modeling selfie's self-compilation (43,406 RISC-U instructions, 3,158,889
-lines generated), gcc -O3:
+**Canonical numbers** (measured in the rotor-rust validation environment,
+the same container as every number in the paper): baseline **139 s**,
+hash-consed **1.5 s** — **~93x** — with byte-identical output. The tables
+below are independent re-measurements on a second machine and show the
+same picture.
+
+Modeling selfie's self-compilation (43,406 RISC-U instructions; 3,158,889
+lines generated on this selfie revision — the rotor-rust campaign, run on
+an earlier revision, reports 3,165,611; the delta is upstream selfie
+drift, not a dedup difference), gcc -O3:
 
 | | time | dedup-question cost |
 |---|---:|---|
@@ -74,7 +82,7 @@ the same (3,158,889), so every deduplication decision is unchanged.
 The Rust rotor is fast for **two** reasons, and `patch_hashcons.py` ports both:
 
 1. **Hash-consing** (O(1) dedup lookup) — the default. Byte-identical output,
-   ~95x faster than baseline (above).
+   ~93x faster than baseline (above).
 2. **Deduplicate everywhere** (`--dedup-all`) — the Rust builder shares every
    node except the kinds that must stay unique (`state`, `init`, `next`,
    `bad`, `constraint`; inputs are keyed on their symbol). Porting this to C
