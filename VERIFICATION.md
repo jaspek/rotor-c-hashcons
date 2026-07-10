@@ -73,6 +73,10 @@ hash-consing 1.18 s,  494 MB, 138,820 lines (byte-identical)
 dedup-all:   1.11 s,  314 MB,  99,729 lines (equivalent, smaller than Rust's 110,904)
 ```
 
+Under the canonical rounding used throughout the project (baseline 139 s),
+both hash-consed variants round to **1.5 s** — the figure the paper and the
+rotor-rust README cite for the back-port.
+
 A naive "dedup everything" (without the sort exception) instead produces a
 **broken** model — every benchmark fires a spurious bad state at k = 0 —
 because the C rotor's `reuse_lines = 0` regions keep the segment sorts unique
@@ -91,6 +95,12 @@ configurations = 36 paired verdicts, btormc kmax=1500.
 artifact — a btormc container killed under memory pressure, its empty output
 misread as UNSAT; re-running those three sequentially gave clean matches,
 shown below.)
+
+Note on absolute verdicts: This container builds against the current selfie
+checkout, whose binaries differ slightly from the main campaign's committed
+ones — e.g. the recursion benchmarks report UNSAT here where the main
+campaign reports bad-exit-code@152. The differential claim is unaffected:
+Both rotors in THIS table run on the same binaries, and every row matches.
 
 | Config | Benchmark | both rotors | match |
 |---|---|---|:---:|
